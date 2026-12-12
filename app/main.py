@@ -15,8 +15,8 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import settings
-from app.database import check_db_connection, create_tables, get_db
-from app.routers import auth_router, chat_router, users_router
+from app.database import check_db_connection, create_tables, ensure_database_exists, get_db
+from app.routers import auth_router, chat_router, documents_router, users_router
 from app.schemas.auth import LoginRequest, TokenResponse
 from app.services.auth_service import authenticate_user
 from app.services.security import create_access_token
@@ -44,7 +44,8 @@ async def lifespan(app: FastAPI):
     logger.info("Environment: %s | Debug mode: %s", settings.ENVIRONMENT, settings.DEBUG)
     logger.info("Configured Gemini model: %s", settings.GEMINI_MODEL)
 
-    # Safely check if database is online without blocking startup if offline
+    # Safely ensure MySQL database exists and check reachability without blocking startup if offline
+    ensure_database_exists()
     is_connected, msg = check_db_connection()
     if is_connected:
         logger.info("Database connection established. Ensuring tables exist...")
@@ -60,8 +61,26 @@ async def lifespan(app: FastAPI):
             "until MySQL is running with valid credentials in .env."
         )
 
+    # Pre-warm Qdrant vector store connection so first chat request is fast
+    try:
+        from app.services.rag_service import rag_service
+
+        rag_service.get_qdrant_client()
+    except Exception as exc:
+        logger.warning("Qdrant pre-warm skipped: %s", exc)
+
+    # Register with Netflix Eureka when enabled
+    from app.services.eureka_client import eureka_client
+
+    await eureka_client.start()
+
     yield
 
+    await eureka_client.stop()
+
+    from app.services.rag_service import rag_service
+
+    rag_service.reset_client()
     logger.info("Shutting down %s...", settings.PROJECT_NAME)
 
 
@@ -159,6 +178,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 # ---------------------------------------------------------
 # Primary versioned endpoints (/api/v1/...)
 app.include_router(chat_router, prefix="/api/v1/chat", tags=["Chat"])
+app.include_router(documents_router, prefix="/api/v1/documents", tags=["Documents (RAG)"])
 app.include_router(users_router, prefix="/api/v1/users", tags=["Users"])
 app.include_router(auth_router, prefix="/api/v1/auth", tags=["Authentication"])
 
@@ -202,7 +222,8 @@ async def oauth2_token_login(request: Request, db: Session = Depends(get_db)):
     )
 
 
-# Direct aliases (/api/...) for backward compatibility
+# Direct aliases (/api/... and /api/v1/chatbot) for backward & Gateway compatibility
+app.include_router(chat_router, prefix="/api/v1/chatbot", tags=["Chat"], include_in_schema=False)
 app.include_router(chat_router, prefix="/api/chat", tags=["Chat"], include_in_schema=False)
 app.include_router(users_router, prefix="/api/users", tags=["Users"], include_in_schema=False)
 app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"], include_in_schema=False)
@@ -230,6 +251,12 @@ async def root():
         "chat_endpoints": {
             "chat": "POST /api/v1/chat",
         },
+        "document_endpoints": {
+            "upload": "POST /api/v1/documents/upload",
+            "list": "GET /api/v1/documents",
+            "search": "POST /api/v1/documents/search",
+            "delete": "DELETE /api/v1/documents/{document_id}",
+        },
     }
 
 
@@ -247,6 +274,24 @@ async def health_check():
         "environment": settings.ENVIRONMENT,
         "database": "connected" if db_connected else "disconnected",
         "gemini_model": settings.GEMINI_MODEL,
+    }
+
+
+@app.get("/actuator/health", tags=["Health"], include_in_schema=False)
+async def actuator_health():
+    """Spring Boot Actuator compatible health endpoint for Eureka & API Gateway."""
+    return {"status": "UP", "service": settings.EUREKA_APP_NAME}
+
+
+@app.get("/actuator/info", tags=["Health"], include_in_schema=False)
+async def actuator_info():
+    """Spring Boot Actuator compatible info endpoint for Eureka."""
+    return {
+        "app": {
+            "name": settings.EUREKA_APP_NAME,
+            "description": settings.PROJECT_NAME,
+            "version": settings.VERSION,
+        }
     }
 
 

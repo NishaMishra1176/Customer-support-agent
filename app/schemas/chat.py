@@ -6,6 +6,17 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field, field_validator, AliasChoices
 
 
+class RetrievedSource(BaseModel):
+    """Citation metadata for a policy chunk retrieved via RAG."""
+
+    filename: str
+    title: str | None = None
+    section: str | None = None
+    page: int | None = None
+    score: float
+    snippet: str
+
+
 class ChatMessageRequest(BaseModel):
     """
     Request schema for sending a chat message to Gemini AI.
@@ -18,7 +29,16 @@ class ChatMessageRequest(BaseModel):
         min_length=1,
         max_length=4000,
         description="The message prompt to send to Gemini (1 to 4000 characters).",
-        examples=["Explain how quantum computing works in simple words."],
+        examples=["What is the waiting period for involuntary layoff claims?"],
+    )
+    use_rag: bool = Field(
+        default=True,
+        description="When true, retrieves matching policy clauses from Qdrant to ground the response.",
+    )
+    user_name: str | None = Field(
+        default=None,
+        max_length=100,
+        description="Optional display name of the authenticated user for personalized responses.",
     )
 
     @field_validator("message")
@@ -33,7 +53,7 @@ class ChatMessageRequest(BaseModel):
 
 class ChatMessageResponse(BaseModel):
     """
-    Response schema returning the AI-generated answer and metadata.
+    Response schema returning the AI-generated answer, RAG citations, and metadata.
     """
     response: str = Field(
         ...,
@@ -46,4 +66,12 @@ class ChatMessageResponse(BaseModel):
     timestamp: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         description="UTC timestamp of the generated response.",
+    )
+    rag_used: bool = Field(
+        default=False,
+        description="Indicates whether retrieved knowledge-base context was used.",
+    )
+    sources: list[RetrievedSource] = Field(
+        default_factory=list,
+        description="Policy document sections cited to ground the response.",
     )

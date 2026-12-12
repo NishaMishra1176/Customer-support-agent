@@ -3,6 +3,7 @@ Cryptographic security utilities for password hashing and JWT token management.
 """
 
 from datetime import datetime, timedelta, timezone
+import base64
 from typing import Any
 import bcrypt
 import jwt
@@ -72,16 +73,51 @@ def create_access_token(
     return encoded_jwt, expires_in
 
 
+def _get_candidate_keys() -> list[bytes | str]:
+    """
+    Returns candidate HMAC keys matching both Spring Boot's JwtTokenProvider
+    (Base64 decode first, padded to 32 bytes) and raw UTF-8 secret strings.
+    """
+    secret = settings.JWT_SECRET_KEY
+    keys: list[bytes | str] = []
+
+    try:
+        decoded = base64.b64decode(secret, validate=True)
+        if decoded:
+            if len(decoded) < 32:
+                decoded = decoded.ljust(32, b"\x00")
+            keys.append(decoded)
+    except Exception:
+        pass
+
+    keys.append(secret)
+    return keys
+
+
 def decode_access_token(token: str) -> dict[str, Any]:
     """
     Decodes and validates a signed JWT access token.
+    Supports HS256, HS384, and HS512 tokens signed by FastAPI or Spring Boot
+    (jjwt automatically picks HS384 for 48-byte Base64-decoded keys).
 
     Raises:
         jwt.ExpiredSignatureError: If the token has expired.
         jwt.InvalidTokenError: If the token signature is invalid or malformed.
     """
-    return jwt.decode(
-        token,
-        settings.JWT_SECRET_KEY,
-        algorithms=[settings.JWT_ALGORITHM],
-    )
+    allowed_algs = list(dict.fromkeys([settings.JWT_ALGORITHM, "HS256", "HS384", "HS512"]))
+    last_exc: Exception | None = None
+    for key in _get_candidate_keys():
+        try:
+            return jwt.decode(
+                token,
+                key,
+                algorithms=allowed_algs,
+            )
+        except jwt.ExpiredSignatureError:
+            raise
+        except jwt.InvalidTokenError as exc:
+            last_exc = exc
+
+    if last_exc is not None:
+        raise last_exc
+    raise jwt.InvalidTokenError("Token validation failed.")

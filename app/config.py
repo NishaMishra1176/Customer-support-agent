@@ -51,18 +51,51 @@ class Settings:
     )
 
     # --- JWT Authentication Settings ---
-    # Secret key used for signing JWT tokens (loaded securely from .env)
-    JWT_SECRET_KEY: str = os.getenv(
-        "JWT_SECRET_KEY",
-        "collaborative-chatbot-secret-key-change-this-in-production-min32bytes",
+    # Secret key used for signing JWT tokens (supports JWT_SECRET_KEY or JWT_SECRET from .env)
+    JWT_SECRET_KEY: str = (
+        os.getenv("JWT_SECRET_KEY")
+        or os.getenv("JWT_SECRET")
+        or "collaborative-chatbot-secret-key-change-this-in-production-min32bytes"
     )
     JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
+    JWT_ISSUER: str = os.getenv("JWT_ISSUER", "user-policy-service").strip()
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
+
+    # --- Microservices & Eureka Service Discovery ---
+    API_GATEWAY_URL: str = os.getenv("API_GATEWAY_URL", "http://localhost:8080").strip().rstrip("/")
+    USER_SERVICE_URL: str = os.getenv("USER_SERVICE_URL", "http://localhost:8081").strip().rstrip("/")
+    BILLING_SERVICE_URL: str = os.getenv("BILLING_SERVICE_URL", "http://localhost:8082").strip().rstrip("/")
+    CLAIMS_SERVICE_URL: str = os.getenv("CLAIMS_SERVICE_URL", "http://localhost:8083").strip().rstrip("/")
+    EUREKA_SERVER_URL: str = os.getenv("EUREKA_SERVER_URL", "http://localhost:8761/eureka/").strip()
+    EUREKA_REGISTER_WITH_EUREKA: bool = (
+        os.getenv("EUREKA_REGISTER_WITH_EUREKA", "False").strip().lower() in ("true", "1", "yes", "t")
+    )
+    EUREKA_APP_NAME: str = os.getenv("EUREKA_APP_NAME", "CUSTOMER-SUPPORT-SERVICE").strip()
+    EUREKA_INSTANCE_HOSTNAME: str = os.getenv("EUREKA_INSTANCE_HOSTNAME", "localhost").strip()
+    EUREKA_INSTANCE_IP: str = os.getenv("EUREKA_INSTANCE_IP", "127.0.0.1").strip()
 
     # --- Google GenAI API Settings ---
     # API key loaded securely from .env (never hardcoded or exposed)
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
+    GEMINI_EMBEDDING_MODEL: str = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2").strip()
+
+    # --- Qdrant Vector Database & RAG Settings ---
+    QDRANT_URL: str = os.getenv("QDRANT_URL", "").strip()
+    QDRANT_API_KEY: str = os.getenv("QDRANT_API_KEY", "").strip()
+    QDRANT_COLLECTION_NAME: str = os.getenv(
+        "QDRANT_COLLECTION_NAME",
+        "income_protection_knowledge_base",
+    ).strip()
+    QDRANT_STORAGE_MODE: str = os.getenv("QDRANT_STORAGE_MODE", "auto").strip().lower()
+    QDRANT_LOCAL_PATH: str = os.getenv(
+        "QDRANT_LOCAL_PATH",
+        str(BASE_DIR / "qdrant_data"),
+    ).strip()
+    RAG_TOP_K: int = int(os.getenv("RAG_TOP_K", "4"))
+    RAG_SCORE_THRESHOLD: float = float(os.getenv("RAG_SCORE_THRESHOLD", "0.50"))
+    RAG_CHUNK_SIZE: int = int(os.getenv("RAG_CHUNK_SIZE", "800"))
+    RAG_CHUNK_OVERLAP: int = int(os.getenv("RAG_CHUNK_OVERLAP", "150"))
 
     # --- CORS Settings ---
     CORS_ORIGINS: str = os.getenv("CORS_ORIGINS", "*")

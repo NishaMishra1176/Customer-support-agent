@@ -47,9 +47,18 @@ class GeminiAIService:
 
         return self._client
 
-    def generate_chat_response(self, prompt: str, user_id: int) -> dict:
+    def generate_chat_response(
+        self,
+        prompt: str,
+        user_id: int,
+        use_rag: bool = True,
+        history: list[dict] | None = None,
+        live_context: str | None = None,
+        user_name: str | None = None,
+    ) -> dict:
         """
-        Sends user message to Google Gemini and returns the structured response.
+        Sends user message (augmented with retrieved policy context and live microservice
+        state when available) to Google Gemini and returns the structured response.
         Never logs prompt contents or credentials.
 
         Raises:
@@ -60,28 +69,98 @@ class GeminiAIService:
         client = self.get_client()
         model_name = settings.GEMINI_MODEL or "gemini-3.5-flash"
 
+        retrieved: list[dict] = []
+        if use_rag:
+            from app.services.rag_service import rag_service
+
+            retrieved = rag_service.retrieve(prompt)
+
+        clean_user_name = " ".join((user_name or "").split())[:60]
+
         # Log metadata only - never log sensitive user prompts or credentials
         logger.info(
-            "Generating Gemini response with model '%s' for authenticated user %s",
+            "Generating Gemini response with model '%s' for user %s (rag_hits=%s, live_ctx=%s)",
             model_name,
             user_id,
+            len(retrieved),
+            bool(live_context),
         )
 
-        config = types.GenerateContentConfig(
-            system_instruction=(
-                "You are a helpful, professional, and concise customer-care AI assistant. "
+        name_instruction = (
+            f"You are speaking with the logged-in customer named '{clean_user_name}'. "
+            f"Act as their warm, helpful personal assistant and address '{clean_user_name}' naturally by name "
+            f"(especially in greetings or direct answers) without overusing it in every sentence. "
+            if clean_user_name
+            else ""
+        )
+
+        if retrieved or live_context:
+            sections: list[str] = []
+
+            if clean_user_name:
+                sections.append(f"Authenticated Customer Name: {clean_user_name}")
+
+            if live_context:
+                sections.append(f"Live Platform & Customer Account Data:\n{live_context}")
+
+            if retrieved:
+                context_blocks = []
+                for idx, hit in enumerate(retrieved, start=1):
+                    meta_parts = [f"Source: {hit['filename']}"]
+                    if hit.get("section"):
+                        meta_parts.append(f"Section: {hit['section']}")
+                    if hit.get("page"):
+                        meta_parts.append(f"Page: {hit['page']}")
+                    meta_parts.append(f"Score: {hit['score']}")
+                    context_blocks.append(
+                        f"[Context {idx} | {' | '.join(meta_parts)}]\n{hit['text']}"
+                    )
+                sections.append("Policy Knowledge Base Excerpts:\n" + "\n\n".join(context_blocks))
+
+            if history:
+                turns = [
+                    f"Customer: {item['message']}\nAssistant: {item['response']}"
+                    for item in history[-3:]
+                ]
+                sections.append("Recent Conversation History:\n" + "\n---\n".join(turns))
+
+            sections.append(f"Customer Question:\n{prompt}")
+            contents_payload = "\n\n".join(sections)
+
+            system_instruction = (
+                "You are Coverly, an Income Protection and Micro-Insurance personal support AI assistant. "
+                + name_instruction
+                + "Use the Live Platform & Customer Account Data (for real-time plans, prices, user policies, and claims) "
+                "and the Policy Knowledge Base Excerpts (for rules, waiting periods, and exclusions) to answer accurately. "
+                "Cite the relevant clause/section name (e.g., [Clause 3.1]) or live plan name when applicable. "
+                "You can respond naturally in English, Hindi, or Hinglish matching the user's language. "
+                "If a specific policy detail is not present in either the live data or policy excerpts, state that clearly instead of guessing. "
+                "Keep answers crisp, structured, and easy to read."
+            )
+        else:
+            contents_payload = prompt
+            system_instruction = (
+                "You are Coverly, a helpful, warm, and concise personal customer-care AI assistant. "
+                + name_instruction
+                + "Respond naturally in the user's language (English, Hindi, or Hinglish). "
                 "Provide direct, crisp, and easily readable answers (typically 2 to 4 bullet points or short paragraphs). "
                 "Avoid writing overly long essays or filler content unless the user explicitly requests extensive detail."
-            ),
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
-            max_output_tokens=600,
-        )
+            )
+
+        config_kwargs = {
+            "system_instruction": system_instruction,
+            "max_output_tokens": 600,
+        }
+        if "lite" not in model_name.lower():
+            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+
+        config = types.GenerateContentConfig(**config_kwargs)
 
         try:
             try:
                 response = client.models.generate_content(
                     model=model_name,
-                    contents=prompt,
+                    contents=contents_payload,
                     config=config,
                 )
             except errors.APIError as initial_exc:
@@ -93,7 +172,7 @@ class GeminiAIService:
                     model_name = "gemini-3.5-flash-lite"
                     response = client.models.generate_content(
                         model=model_name,
-                        contents=prompt,
+                        contents=contents_payload,
                         config=config,
                     )
                 else:
@@ -171,10 +250,24 @@ class GeminiAIService:
                 detail="The AI model returned an empty response. Please try rephrasing your message.",
             )
 
+        sources = [
+            {
+                "filename": hit["filename"],
+                "title": hit.get("title"),
+                "section": hit.get("section"),
+                "page": hit.get("page"),
+                "score": hit["score"],
+                "snippet": hit["text"][:280],
+            }
+            for hit in retrieved
+        ]
+
         return {
             "response": generated_text.strip(),
             "model": model_name,
             "timestamp": datetime.now(timezone.utc),
+            "rag_used": bool(retrieved),
+            "sources": sources,
         }
 
 

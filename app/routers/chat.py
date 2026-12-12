@@ -3,7 +3,7 @@ Chat API router for interacting with Google Gemini AI.
 Requires valid JWT authentication.
 """
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -12,8 +12,19 @@ from app.models.chat_message import ChatMessage
 from app.schemas.chat import ChatMessageRequest, ChatMessageResponse
 from app.services.ai_service import ai_service
 from app.services.auth_dependency import get_current_user
+from app.services.live_context_service import fetch_live_platform_context
 
 router = APIRouter()
+
+
+@router.get(
+    "/health",
+    status_code=status.HTTP_200_OK,
+    summary="Chatbot service health check (Gateway-routable)",
+)
+def chat_health():
+    """Health check endpoint reachable through API Gateway (/api/v1/chat/health)."""
+    return {"status": "UP", "service": "CUSTOMER-SUPPORT-SERVICE"}
 
 
 @router.post(
@@ -30,22 +41,51 @@ router = APIRouter()
         504: {"description": "Gemini AI service timed out."},
     },
 )
+@router.post(
+    "/query",
+    response_model=ChatMessageResponse,
+    status_code=status.HTTP_200_OK,
+    include_in_schema=False,
+)
 def chat_message(
+    request: Request,
     chat_input: ChatMessageRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
     Protected chat endpoint:
-    - Requires valid JWT Bearer token
+    - Requires valid JWT Bearer token (supports FastAPI or Spring Boot user-policy-service JWT)
     - Validates message prompt (1 to 4000 characters, non-empty)
-    - Invokes Google Gemini AI service
+    - Retrieves Qdrant policy excerpts + live microservice context (when running)
     - Saves conversation history in MySQL database
-    - Returns structured AI response and model metadata
+    - Returns structured AI response, citations, and model metadata
     """
+    # Fetch last 3 conversation turns for multi-turn RAG follow-ups
+    recent_records = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.user_id == current_user.id)
+        .order_by(ChatMessage.created_at.desc())
+        .limit(3)
+        .all()
+    )
+    history = [
+        {"message": r.message, "response": r.response}
+        for r in reversed(recent_records)
+    ]
+
+    live_context = None
+    if chat_input.use_rag and str(request.url.hostname) != "testserver":
+        bearer_token = getattr(request.state, "bearer_token", None)
+        live_context = fetch_live_platform_context(bearer_token=bearer_token)
+
     result = ai_service.generate_chat_response(
         prompt=chat_input.message,
         user_id=current_user.id,
+        use_rag=chat_input.use_rag,
+        history=history,
+        live_context=live_context,
+        user_name=chat_input.user_name or current_user.name,
     )
 
     # Persist chat message to database

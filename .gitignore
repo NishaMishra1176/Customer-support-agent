@@ -30,6 +30,7 @@ venv.bak/
 *.sqlite3
 *.db
 *.sql
+qdrant_data/
 
 # Logs
 *.log
