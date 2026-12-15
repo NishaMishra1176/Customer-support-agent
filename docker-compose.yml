@@ -1,0 +1,35 @@
+services:
+  customer-support-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: customer-support-agent:local
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+      DB_USER: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-local_dev_only_password}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: ${CHATBOT_DB_NAME:-chatbot_db}
+      JWT_SECRET_KEY: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash}
+      EUREKA_SERVER_URL: ${EUREKA_SERVER_URL:-http://eureka-server:8761/eureka/}
+      EUREKA_REGISTER_WITH_EUREKA: ${EUREKA_REGISTER_WITH_EUREKA:-true}
+      EUREKA_INSTANCE_HOSTNAME: customer-support-agent
+      EUREKA_INSTANCE_IP: 127.0.0.1
+      QDRANT_LOCAL_PATH: /app/qdrant_data
+    volumes:
+      - chatbot_qdrant_data:/app/qdrant_data
+    restart: unless-stopped
+
+networks:
+  default:
+    external: true
+    name: microservices
+
+volumes:
+  chatbot_qdrant_data:

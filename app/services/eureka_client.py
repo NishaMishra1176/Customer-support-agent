@@ -6,6 +6,7 @@ and deregisters cleanly on shutdown.
 
 import asyncio
 import logging
+import socket
 import httpx
 
 from app.config import settings
@@ -25,14 +26,32 @@ class EurekaServiceClient:
         return (settings.EUREKA_APP_NAME or "CUSTOMER-SUPPORT-SERVICE").upper()
 
     @property
+    def instance_ip(self) -> str:
+        """Return a routable address for this instance inside the Docker network."""
+        configured_ip = (settings.EUREKA_INSTANCE_IP or "").strip()
+        if configured_ip and configured_ip not in {"127.0.0.1", "localhost", "0.0.0.0"}:
+            return configured_ip
+
+        hostname = (settings.EUREKA_INSTANCE_HOSTNAME or "").strip()
+        if hostname:
+            try:
+                resolved_ip = socket.gethostbyname(hostname)
+                if resolved_ip and resolved_ip not in {"127.0.0.1", "0.0.0.0"}:
+                    return resolved_ip
+            except OSError as exc:
+                logger.debug("Could not resolve Eureka instance hostname '%s': %s", hostname, exc)
+
+        return configured_ip or "127.0.0.1"
+
+    @property
     def instance_id(self) -> str:
-        return f"{settings.EUREKA_INSTANCE_IP}:{self.app_name.lower()}:{settings.PORT}"
+        return f"{self.instance_ip}:{self.app_name.lower()}:{settings.PORT}"
 
     def _base_url(self) -> str:
         return settings.EUREKA_SERVER_URL.rstrip("/")
 
     def _build_payload(self) -> dict:
-        ip = settings.EUREKA_INSTANCE_IP or "127.0.0.1"
+        ip = self.instance_ip
         port = settings.PORT
         vip = self.app_name.lower()
         base = f"http://{ip}:{port}"
@@ -59,8 +78,8 @@ class EurekaServiceClient:
                     "management.port": str(port),
                 },
                 "homePageUrl": f"{base}/",
-                "statusPageUrl": f"{base}/actuator/info",
-                "healthCheckUrl": f"{base}/actuator/health",
+                "statusPageUrl": f"{base}/",
+                "healthCheckUrl": f"{base}/health",
                 "vipAddress": vip,
                 "secureVipAddress": vip,
                 "isCoordinatingDiscoveryServer": "false",
